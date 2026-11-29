@@ -207,14 +207,28 @@ def configuration():
 
 # --- Installed? ------------------------------------------------------------------------------------
 
+def update_timeout():
+    """Seconds an `update` script may run. Longer than the others' 1800 because an update can spend
+    that long waiting on purpose: `hermes update` gives a gateway with live work about 1900s to go
+    idle before leaving its restart pending, on top of the update itself. At 1800 that wait alone
+    failed the run every night, and the restart below (which needs the run to succeed) never came.
+    RUNTIME_UPDATE_TIMEOUT overrides it."""
+    return int(os.environ.get('RUNTIME_UPDATE_TIMEOUT') or '3600')
+
+
 def run_hook(recipe, name, *args, timeout=1800, quiet=False):
     """Run one of a recipe's scripts as the agent; a failure is logged, not raised."""
     path = recipe.hook(name)
     if not path:
         return True
     environment = dict(os.environ, RUNTIME_RECIPE_DIR=str(recipe.directory))
-    result = subprocess.run([str(path), *args], env=environment, timeout=timeout,
-                            capture_output=quiet, text=True)
+    try:
+        result = subprocess.run([str(path), *args], env=environment, timeout=timeout,
+                                capture_output=quiet, text=True)
+    except subprocess.TimeoutExpired:
+        # Said in words: the bare exception prints the script's whole path and nothing about what
+        # it means. Only the script itself is stopped; what it started may still be finishing.
+        raise RuntimeError(f'its {name} script was still running after {timeout}s') from None
     if result.returncode != 0 and not quiet:
         log(f'{recipe.name}: {name} exited {result.returncode}')
     return result.returncode == 0
@@ -264,7 +278,7 @@ def install(recipe):
 def update(recipe):
     """Run its own update: the recipe's `update` script, or npm's @latest for an npm package."""
     if recipe.hook('update'):
-        if not run_hook(recipe, 'update'):
+        if not run_hook(recipe, 'update', timeout=update_timeout()):
             raise RuntimeError('its update script failed')
     elif recipe.npm:
         npm_global(recipe.npm)

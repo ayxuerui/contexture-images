@@ -219,6 +219,20 @@ class RuntimeInstall(unittest.TestCase):
         entry = self.status()['installed']['alpha']
         self.assertEqual((entry['state'], entry['version']), ('failed', '1.0.0'))
 
+    def test_an_update_may_run_longer_than_the_other_scripts_and_one_that_outlasts_it_is_named(self):
+        self.run_tool(HARNESSES='alpha,beta')
+        update = self.recipes / 'alpha' / 'update'
+        update.write_text(update.read_text().replace('set -eu\n', 'set -eu\nsleep 2\n'))
+        for name in ('alpha', 'beta'):
+            self.publish(name, '2.0.0')
+        out = self.run_tool('--update', HARNESSES='alpha,beta', expect=1, RUNTIME_UPDATE_TIMEOUT='1')
+        self.assertIn('alpha: FAILED: its update script was still running after 1s', out)
+        self.assertIn('beta: updated from 1.0.0 to 2.0.0', out, 'the others still update')
+        # The default clears Hermes' own wait for an idle gateway (about 1900s).
+        source = SCRIPT.read_text()
+        self.assertIn("os.environ.get('RUNTIME_UPDATE_TIMEOUT') or '3600'", source)
+        self.assertIn("run_hook(recipe, 'update', timeout=update_timeout())", source)
+
     def test_a_full_disk_holds_updates_and_fails_the_healthcheck(self):
         self.run_tool(HARNESSES='alpha')
         self.publish('alpha', '2.0.0')
